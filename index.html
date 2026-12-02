@@ -488,13 +488,13 @@ const DB = {
 };
 
 const DEFAULTS = () => ({
-  v: 1, tasks: [], books: [], sessions: [], readLog: [], notified: {}, grade: [], gradeDirty: false, gradeApplied: null, gradeSeq: 0, seeds: [], memos: [],
+  v: 1, tasks: [], books: [], sessions: [], readLog: [], notified: {}, grade: [], gradeDirty: false, gradeApplied: null, gradeSeq: 0, seeds: [], memos: [], deviceId: '',
   settings: { name: 'Matheus', theme: 'light', vacStart: '', vacEnd: '', remind: 15, calDefault: true, notif: false, focus: 25, brk: 5, installHidden: false, vacHidden: false, askNote: true },
   timer: { mode: 'focus', total: 1500, remaining: 1500, endAt: null, ref: '' }
 });
 let S = DEFAULTS();
 let saveT;
-const persist = () => { clearTimeout(saveT); saveT = setTimeout(() => DB.set('state', JSON.parse(JSON.stringify(S))), 120); };
+const persist = () => { clearTimeout(saveT); saveT = setTimeout(() => DB.set('state', JSON.parse(JSON.stringify(S))), 120); schedulePushSync(); };
 
 /* ---------------- UI state ---------------- */
 let view = 'hoje';
@@ -639,6 +639,7 @@ function viewHoje() {
     </div>
   </div>
   ${install}
+  ${!S.settings.push && pushSupported() && (isStandalone || !isIOS) ? `<div class="banner"><span style="font-size:24px">🔔</span><div><b>Ative os avisos</b><br>Receba cada tarefa no horário, mesmo com o app fechado e o celular bloqueado.</div><button class="btn sm primary" data-sa="notif" style="margin-left:auto">Ativar</button></div>` : ''}
   ${vac ? `<div style="margin-top:14px">${vac}</div>` : ''}
   ${(() => { const lateT = list.filter(x => !x.done && x.time && startOf(x).getTime() + (x.dur || 0) * 60000 < Date.now()); return h >= 19 && lateT.length ? `<div class="banner"><span style="font-size:24px">🌙</span><div><b>Fechar o dia</b><br>${lateT.length} ${lateT.length === 1 ? 'tarefa de hoje ficou' : 'tarefas de hoje ficaram'} sem marcar. Revise antes de dormir.</div><button class="btn sm primary" data-act="review" style="margin-left:auto">Revisar</button></div>` : ''; })()}
   ${(() => { const ms = openMemos(); return ms.length ? `<div class="section-h"><h3 style="color:#d97706">📌 Para não esquecer · ${ms.length}</h3><button class="link" data-act="history">Histórico</button></div>
@@ -1447,8 +1448,9 @@ function openSettings() {
 
     <div class="field"><label>Avisos na tela bloqueada</label>
       <div class="set-group">
-        <button class="set-item" data-sa="calAll"><span class="ic" style="background:#e5484d">📅</span><span class="tx">Enviar tarefas pendentes ao Calendário<small>Gera os alertas nativos do iPhone (funcionam mesmo com o app fechado)</small></span></button>
-        <button class="set-item" data-sa="notif"><span class="ic" style="background:#6366f1">🔔</span><span class="tx">Notificações do app<small>${perm === 'granted' && st.notif ? 'Ativadas — avisam enquanto o app está aberto ou em segundo plano' : perm === 'denied' ? 'Bloqueadas nos ajustes do aparelho' : perm === 'unsupported' ? (isIOS && !isStandalone ? 'Instale na Tela de Início para ativar' : 'Não suportado neste navegador') : 'Toque para ativar'}</small></span><span class="val">${perm === 'granted' && st.notif ? '✓' : ''}</span></button>
+        <button class="set-item" data-sa="notif"><span class="ic" style="background:#6366f1">🔔</span><span class="tx">Notificações push<small>${st.push ? 'Ativadas — chegam no horário, mesmo com o app fechado' : !pushSupported() ? (isIOS && !isStandalone ? 'Abra o app pelo ícone da Tela de Início para ativar' : 'Não suportado neste navegador') : (('Notification' in window) && Notification.permission === 'denied') ? 'Bloqueadas — libere em Ajustes › Notificações › Agenda' : 'Toque para ativar'}</small></span><span class="val">${st.push ? '✓' : ''}</span></button>
+        ${st.push ? `<button class="set-item" data-sa="pushTest"><span class="ic" style="background:#10b981">📨</span><span class="tx">Enviar notificação de teste<small>Chega em alguns segundos — pode bloquear o celular</small></span></button>` : ''}
+        <button class="set-item" data-sa="calAll"><span class="ic" style="background:#e5484d">📅</span><span class="tx">Enviar tarefas pendentes ao Calendário<small>${st.push ? 'Opcional — com o push ativo não precisa (evita aviso duplicado)' : 'Gera eventos no Calendário do iPhone'}</small></span></button>
       </div>
       <p class="hint"><b>Como funciona:</b> ao salvar uma tarefa com “Alerta na tela bloqueada”, o iPhone abre a tela do Calendário — toque em <b>Adicionar</b>. Pronto: o aviso aparece no horário, com título e descrição, mesmo com o celular bloqueado.</p>
     </div>
@@ -1500,7 +1502,7 @@ function checkReminders() {
       S.notified[t.id] = 1; ch = true;
       const title = t.remind > 0 && now < start ? `Em ${t.remind >= 60 ? t.remind / 60 + 'h' : t.remind + ' min'}: ${t.title}` : `Agora: ${t.title}`;
       const body = `${t.time} · ${durLabel(t.dur)}${t.desc ? ' — ' + t.desc : ''}`;
-      if (S.settings.notif) showNotif(title, body, t.id);
+      if (S.settings.notif && !S.settings.push) showNotif(title, body, t.id);
       if (document.visibilityState === 'visible') { toast(`🔔 ${esc(title)}`); vib([120, 60, 120]); }
     }
   });
@@ -1698,7 +1700,8 @@ document.addEventListener('click', async e => {
   const sa = el.closest('[data-sa]');
   if (sa) {
     const a = sa.dataset.sa;
-    if (a === 'notif') return enableNotif();
+    if (a === 'notif') return S.settings.push ? openSettings() : enablePush();
+    if (a === 'pushTest') { try { const r = await fetch(PUSH_URL + '/test', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: S.deviceId }) }); const j = await r.json(); toast(j.ok ? 'Teste enviado 📨' : 'Falhou: ' + (j.error || j.status)); } catch (e) { toast('Sem conexão com o servidor'); } return; }
     if (a === 'askNote') { S.settings.askNote = S.settings.askNote === false; persist(); return openSettings(); }
     if (a === 'calAll') {
       const pend = sortTasks(S.tasks.filter(t => !t.done && t.date >= today()));
@@ -1759,8 +1762,59 @@ document.addEventListener('change', e => {
   };
   r.readAsText(file);
 });
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { timerTick(); checkReminders(); render(); } });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { timerTick(); checkReminders(); render(); syncPush(); } });
 matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', applyTheme);
+
+/* ---------------- notificações push (servidor na Cloudflare) ---------------- */
+const PUSH_URL = 'https://agenda-push.matheusgarrido-contato.workers.dev';
+const pushSupported = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+const keyBytes = s => { s = s.replace(/-/g, '+').replace(/_/g, '/'); while (s.length % 4) s += '='; return Uint8Array.from(atob(s), c => c.charCodeAt(0)); };
+function pushItems() {
+  const now = Date.now(), horizon = now + 21 * 86400000, out = [];
+  S.tasks.forEach(t => {
+    if (t.done || !t.time || t.remind < 0) return;
+    const st = startOf(t).getTime(); if (st > horizon || st < now - 60000) return;
+    const end = new Date(st + (t.dur || 0) * 60000), ty = typeOf(t.type);
+    const ms = openMemos(keyOf(t));
+    const body = `${t.time}–${pad(end.getHours())}:${pad(end.getMinutes())}${t.desc ? ' · ' + t.desc : ''}${ms.length ? ' · 📌 ' + ms[ms.length - 1].text : ''}`;
+    if (t.remind > 0 && st - t.remind * 60000 > now) out.push({ at: st - t.remind * 60000, title: `${ty.emoji} Em ${t.remind >= 60 ? t.remind / 60 + 'h' : t.remind + ' min'}: ${t.title}`, body, tag: t.id });
+    out.push({ at: st, title: `${ty.emoji} Agora: ${t.title}`, body, tag: t.id });
+  });
+  return out.sort((a, b) => a.at - b.at).slice(0, 380);
+}
+let pushT, lastPush = '';
+function schedulePushSync() { if (!S.settings || !S.settings.push) return; clearTimeout(pushT); pushT = setTimeout(() => syncPush(), 2500); }
+async function syncPush(force) {
+  if (!S.settings.push || !pushSupported()) return;
+  try {
+    const reg = await navigator.serviceWorker.ready;
+    const sub = await reg.pushManager.getSubscription();
+    if (!sub) { S.settings.push = false; DB.set('state', JSON.parse(JSON.stringify(S))); return; }
+    const payload = JSON.stringify({ id: S.deviceId, sub: sub.toJSON(), items: pushItems() });
+    if (!force && payload === lastPush) return;
+    const r = await fetch(PUSH_URL + '/sync', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: payload });
+    if (r.ok) lastPush = payload;
+  } catch (e) {}
+}
+async function enablePush() {
+  if (!pushSupported()) {
+    await ask({ title: 'Notificações', text: isIOS && !isStandalone ? 'No iPhone, os avisos só funcionam com o app instalado: no Safari, toque em <b>Compartilhar → Adicionar à Tela de Início</b> e abra o app pelo ícone.' : 'Este navegador não suporta notificações push.', buttons: [{ label: 'Entendi', value: 1, style: 'primary' }] });
+    return;
+  }
+  const p = await Notification.requestPermission();
+  if (p !== 'granted') { toast('Permissão negada — libere em Ajustes › Notificações › Agenda'); return; }
+  try {
+    toast('Ativando…');
+    const reg = await navigator.serviceWorker.ready;
+    let sub = await reg.pushManager.getSubscription();
+    if (!sub) { const { key } = await (await fetch(PUSH_URL + '/vapid')).json(); sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(key) }); }
+    S.settings.push = true; S.settings.notif = true; S.settings.calDefault = false; persist();
+    await syncPush(true);
+    await fetch(PUSH_URL + '/test', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: S.deviceId }) });
+    toast('Notificações ativadas 🔔');
+  } catch (e) { toast('Não consegui ativar: ' + (e.message || e)); }
+  render(); if (F && F.kind === 'settings') openSettings();
+}
 
 /* ---------------- estante inicial (livros do Matheus) ---------------- */
 const SEED_BOOKS = { id: 'estante-2026-11', books: [
@@ -1795,6 +1849,7 @@ function seedSet(SEED_BOOKS) {
   const saved = await DB.get('state');
   if (saved) { S = Object.assign(DEFAULTS(), saved); S.settings = Object.assign(DEFAULTS().settings, saved.settings || {}); S.timer = Object.assign(DEFAULTS().timer, saved.timer || {}); }
   seedBooks();
+  if (!S.deviceId) { S.deviceId = (uid() + uid()).replace(/[^a-z0-9]/gi, '').slice(0, 32); persist(); }
   applyTheme();
   if (S.timer.endAt && Date.now() >= S.timer.endAt) finishTimer();
   render();
@@ -1809,6 +1864,7 @@ function seedSet(SEED_BOOKS) {
       document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') reg.update().catch(() => {}); });
     }).catch(() => {});
   }
+  if (S.settings.push) setTimeout(() => syncPush(true), 1500);
   if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
 })();
 </script>
